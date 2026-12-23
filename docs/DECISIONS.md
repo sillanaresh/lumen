@@ -16,7 +16,7 @@ choices should be inspectable — same as answers.
 
 **Decision:** The 22 MB model is downloaded when someone types their own question, adds a note, or runs the semantic benchmark. The 12 sample notes and the four suggested questions ship with vectors made by the same model, at full precision (33 KB). While the model downloads, the ranking by shared words is on the screen and says so.
 
-**Why:** Every visitor used to download about 25 MB, most of them for nothing. A first visit is now about 70 KB.
+**Why:** Every visitor used to download about 25 MB, most of them for nothing. A first visit is now about 180 KB, measured on the live site.
 
 **What does not change:** The benchmark still embeds all 58 questions with the real model in the visitor's browser.
 

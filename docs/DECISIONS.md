@@ -6,6 +6,24 @@ choices should be inspectable — same as answers.
 
 ---
 
+## D-020 · Asking happens on the map
+
+**Decision:** The opening page is the map with one question box. The notes that hold the answer stay lit, a line from the question to each one shows how well it matched, and the others go dark. A question the notes don't cover lights nothing. This replaces the three-step welcome tour, the list view and the coloured tags on the map.
+
+**Why:** The tour explained in words what one question shows in a second. Eight tag colours looked like information and carried almost none. Now the only colour that stands out means "this holds part of the answer".
+
+## D-019 · The language model waits until it is needed
+
+**Decision:** The 22 MB model is downloaded when someone types their own question, adds a note, or runs the semantic benchmark. The 12 sample notes and the four suggested questions ship with vectors made by the same model, at full precision (33 KB). While the model downloads, the ranking by shared words is on the screen and says so.
+
+**Why:** Every visitor used to download about 25 MB, most of them for nothing. A first visit is now about 70 KB.
+
+**What does not change:** The benchmark still embeds all 58 questions with the real model in the visitor's browser.
+
+## D-018 · Everything works on a phone
+
+**Decision:** The map has its own layout for every screen, the Library is a list whose notes open as pages, and the Evidence panel sits right under the question. Before, a phone got no map, no evidence and a page that scrolled sideways.
+
 ## D-017 · The user picks the embedding model, and the eval referees the choice
 
 **Decision:** Three local embedders in Settings — MiniLM (22 MB), BGE-small (34 MB), BGE-base (110 MB). Vectors are cached per model; saved eval runs record which embedder produced them, so the upgrade question ("is 5× the download worth it?") is answered by the compare view, not by vibes.

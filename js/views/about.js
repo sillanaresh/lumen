@@ -1,109 +1,68 @@
-// views/about.js — the product story. Written for two readers: a curious user,
-// and the AI-product person evaluating whether Lumen's maker thinks in evals,
-// tradeoffs, and trust.
+// views/about.js: what Lumen is, how an answer is made, and why it works this way.
 
 export function render(root) {
   root.innerHTML = `
   <div class="about">
     <section class="about-hero">
-      <div class="kicker">About Lumen</div>
-      <h1>Private notes AI,<br/><span class="grad-text">measured in the open.</span></h1>
-      <p class="about-lede">Most AI note tools ask you to trust a black box. Lumen is built on the opposite bet:
-      <strong>an AI product earns trust by showing its work and publishing its numbers.</strong></p>
-      <div class="about-pillars">
-        <div class="pillar">
-          <div class="pillar-k mono">local-first</div>
-          <p>Notes, embeddings, eval runs, and your API key live in this browser. No account, no server, no tracking. Semantic search runs on a 22&nbsp;MB model <em>inside the page</em>.</p>
-        </div>
-        <div class="pillar">
-          <div class="pillar-k mono">transparent</div>
-          <p>Every answer ships with evidence: the retrieved chunks and their scores, the exact prompt that left the machine, the token count, the cost. When the notes don't cover a question, Lumen says so instead of improvising.</p>
-        </div>
-        <div class="pillar">
-          <div class="pillar-k mono">measured</div>
-          <p>The Eval Lab runs a published benchmark — including no-answer traps that test hallucination resistance — against the same pipeline that powers Ask, and saves every run so changes are judged, not guessed.</p>
-        </div>
-      </div>
+      <h1>Notes that show their work</h1>
+      <p class="about-lede">Most AI note tools ask you to trust them. Lumen shows you which notes it used, how well each one matched, and the exact text a model received. When your notes don't cover a question, it says so.</p>
     </section>
 
     <section class="about-section">
       <h2>How an answer is made</h2>
       <ol class="about-steps">
-        <li><strong>Chunk.</strong> Notes and imports are split on markdown structure into ~300-token chunks with 15% overlap. Each chunk has a stable, citable ID like <span class="mono">[n02.1]</span>.</li>
-        <li><strong>Embed.</strong> MiniLM-L6-v2 runs in-browser via transformers.js; vectors are cached locally by content hash, so unchanged text is never re-embedded.</li>
-        <li><strong>Retrieve.</strong> A blend of cosine similarity (0.72) and keyword scoring (0.28) ranks every chunk. If even the best chunk is weak, Lumen declines to answer.</li>
-        <li><strong>Generate.</strong> Only with your OpenRouter key: the retrieved chunks — exactly the ones in the Evidence panel — go to the model you chose, and the answer must cite chunk IDs.</li>
+        <li><strong>Split.</strong> Each note is cut into short passages along its headings. Every passage has a number, like <span class="mono">[n02.1]</span>, that an answer can point to.</li>
+        <li><strong>Compare.</strong> A small language model turns every passage, and your question, into numbers that stand for their meaning. It runs in this browser.</li>
+        <li><strong>Rank.</strong> The score is 72% meaning and 28% shared words. If even the best passage is weak, Lumen stops here and tells you.</li>
+        <li><strong>Write.</strong> With your own OpenRouter key, the passages in the Evidence panel go to the model you chose, and its answer must point back to them.</li>
       </ol>
     </section>
 
     <section class="about-section">
-      <h2>What leaves your machine</h2>
-      <p class="dim">"Local-first" is a precise claim, not a slogan. Exactly three actions send data out, all user-initiated:</p>
+      <h2>What leaves your device</h2>
+      <p class="dim">Your notes, PDFs, test runs, ratings and key stay in this browser. Only these send something out, and only when you do them:</p>
       <table class="about-table">
-        <thead><tr><th>Action</th><th>What is sent</th><th>To whom</th></tr></thead>
+        <thead><tr><th>What you do</th><th>What is sent</th><th>To whom</th></tr></thead>
         <tbody>
-          <tr><td>Ask (with API key)</td><td>The retrieved chunks shown in the Evidence panel + your question</td><td>OpenRouter, with your key, to your chosen model</td></tr>
-          <tr><td>URL import</td><td>The URL you paste</td><td>r.jina.ai, which fetches a readable copy</td></tr>
-          <tr><td>Send feedback</td><td>A GitHub issue draft you see before posting</td><td>GitHub, only if you submit it</td></tr>
+          <tr><td>Ask, with a key</td><td>Your question and the passages in the Evidence panel</td><td>OpenRouter, and the model you chose</td></tr>
+          <tr><td>Import a web page</td><td>The address of the page</td><td>r.jina.ai, which returns its text</td></tr>
+          <tr><td>Open Settings</td><td>A request for the public list of models, with nothing about you</td><td>OpenRouter</td></tr>
+          <tr><td>Send feedback</td><td>A draft that you read first</td><td>GitHub, if you post it</td></tr>
         </tbody>
       </table>
-      <p class="dim">Everything else — notes, PDFs (parsed in-browser), embeddings, eval runs, feedback, your key — stays here. Clear site data and it's gone.</p>
+      <p class="dim">The language model itself is downloaded once, from Hugging Face, when you first ask something in your own words.</p>
     </section>
 
     <section class="about-section">
-      <h2>Product decisions worth defending</h2>
+      <h2>Decisions behind it</h2>
       <div class="decision-grid">
         <div class="decision">
-          <h3>Refuse before generating, not after</h3>
-          <p class="dim">The no-answer gate runs on retrieval scores, locally, before any model call. Saying "your notes don't cover this" is cheaper, faster, and more honest than asking a model not to hallucinate and hoping.</p>
+          <h3>Decline before writing, not after</h3>
+          <p class="dim">Lumen checks the scores before it calls a model. That is faster and more honest than asking a model not to make things up.</p>
         </div>
         <div class="decision">
-          <h3>The eval measures the real pipeline</h3>
-          <p class="dim">Ask and the Eval Lab import the same pure functions. An eval of a copy of your system measures the copy; this one can't drift from production because it <em>is</em> production.</p>
+          <h3>The test runs the real thing</h3>
+          <p class="dim">The Eval Lab and the Ask page use the same code, so the published numbers can't drift away from what you get.</p>
         </div>
         <div class="decision">
-          <h3>BYOK instead of a free backend</h3>
-          <p class="dim">A proxy server would mean holding user content and keys. Bring-your-own-key keeps the privacy story airtight and the architecture serverless — the right trade for a trust-first product, accepting the onboarding friction.</p>
+          <h3>Your own key, and no server</h3>
+          <p class="dim">A server would have to hold people's notes and keys. Bringing your own key is one more step, and it keeps both with you.</p>
         </div>
         <div class="decision">
-          <h3>Notes are nodes; chunks are citations</h3>
-          <p class="dim">The graph stays human-scaled (notes), while retrieval works at machine scale (chunks). Mixing the two made the graph unreadable; separating them keeps both honest.</p>
+          <h3>The map shows notes, not passages</h3>
+          <p class="dim">People think in notes, and search works better on passages. The map keeps to the first, and answers point to the second.</p>
         </div>
       </div>
-      <p class="dim">The full decision log, including rejected alternatives, lives in <a href="https://github.com/sillanaresh/lumen/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener">docs/DECISIONS.md</a>.</p>
+      <p>The <a href="https://github.com/sillanaresh/lumen/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener">decision log</a> has all of them, with what was rejected.</p>
     </section>
 
     <section class="about-section">
-      <h2>Roadmap</h2>
-      <ul class="about-roadmap">
-        <li><span class="mono dim">shipped</span> Generation evals — citation precision, LLM-judged faithfulness, and refusal scoring, run from the Eval Lab with your key.</li>
-        <li><span class="mono dim">shipped</span> Benchmark Builder — AI drafts questions from your chunks (provenance = gold label), you approve each one; or upload your own JSON.</li>
-        <li><span class="mono dim">shipped</span> Choice of local embedding model (22–110 MB), with eval runs recording which embedder produced them.</li>
-        <li><span class="mono dim">next</span> Per-embedder confidence-gate calibration — the eval showed thresholds don't transfer between models.</li>
-        <li><span class="mono dim">next</span> Benchmark cases over imported PDFs (long-document retrieval is where chunking earns its keep).</li>
-        <li><span class="mono dim">later</span> Optional sync to a user-owned folder — keeping the no-server promise.</li>
-      </ul>
+      <h2>What comes next</h2>
+      <p>The tests showed that the point where Lumen should decline is different for each language model, so each one needs its own. Long PDFs need test questions too, because that is where splitting notes into passages matters most.</p>
     </section>
 
     <footer class="about-foot">
-      <p>Built by <strong>Naresh Silla</strong> as an AI product portfolio project — the thesis is that AI features should be auditable by the people who use them.</p>
-      <p class="mono dim">
-        <a href="https://github.com/sillanaresh/lumen" target="_blank" rel="noopener">github.com/sillanaresh/lumen</a> · MIT ·
-        zero build step · vanilla JS + D3 + transformers.js · no analytics in this app
-      </p>
+      <p>Made by <a href="https://nareshsilla.com" target="_blank" rel="noopener">Naresh Silla</a>. The code is on <a href="https://github.com/sillanaresh/lumen" target="_blank" rel="noopener">GitHub</a>.</p>
     </footer>
   </div>`;
-
-  // Sections rise into view as you scroll.
-  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && 'IntersectionObserver' in window) {
-    const io = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (e.isIntersecting) { e.target.classList.add('revealed'); io.unobserve(e.target); }
-      }
-    }, { root: root.querySelector('.about'), threshold: 0.12 });
-    root.querySelectorAll('.about-section, .about-foot').forEach(s => {
-      s.classList.add('reveal');
-      io.observe(s);
-    });
-  }
 }

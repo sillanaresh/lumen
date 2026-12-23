@@ -13,7 +13,6 @@ import { SEED_NOTES, SEED_VERSION } from './seed.js';
 const LS_NOTES = 'lumen2.notes.v1';
 const LS_SETTINGS = 'lumen2.settings.v1';
 const LS_FEEDBACK = 'lumen2.feedback.v1';
-const LS_ONBOARDED = 'lumen2.onboarded.v1';
 const LEGACY_USER_NOTES = 'lumen.userNotes.v1'; // v0.x format, migrated on first boot
 
 // Static fallback if the live catalog can't be fetched (offline). Verified
@@ -66,9 +65,9 @@ export function fetchModelCatalog() {
 // Local embedding models (transformers.js / ONNX). All run fully in-browser;
 // bigger = better retrieval, slower first index, larger one-time download.
 export const EMBEDDERS = [
-  { id: 'minilm', hf: 'Xenova/all-MiniLM-L6-v2', label: 'MiniLM-L6-v2 — 22 MB, fastest', short: 'MiniLM', dims: 384 },
-  { id: 'bge-small', hf: 'Xenova/bge-small-en-v1.5', label: 'BGE-small-en-v1.5 — 34 MB, better quality', short: 'BGE-small', dims: 384 },
-  { id: 'bge-base', hf: 'Xenova/bge-base-en-v1.5', label: 'BGE-base-en-v1.5 — 110 MB, best quality', short: 'BGE-base', dims: 768 },
+  { id: 'minilm', hf: 'Xenova/all-MiniLM-L6-v2', label: 'MiniLM-L6-v2, 22 MB, fastest', short: 'MiniLM', dims: 384 },
+  { id: 'bge-small', hf: 'Xenova/bge-small-en-v1.5', label: 'BGE-small-en-v1.5, 34 MB, better ranking', short: 'BGE-small', dims: 384 },
+  { id: 'bge-base', hf: 'Xenova/bge-base-en-v1.5', label: 'BGE-base-en-v1.5, 110 MB, the largest', short: 'BGE-base', dims: 768 },
 ];
 export const DEFAULT_EMBEDDER = 'minilm';
 
@@ -93,7 +92,7 @@ function db() {
         resolve(req.result);
       };
       req.onerror = () => reject(req.error);
-      req.onblocked = () => reject(new Error('Storage is locked by another Lumen tab — close other Lumen tabs and reload.'));
+      req.onblocked = () => reject(new Error('Another Lumen tab is holding the storage. Close the other Lumen tabs and reload.'));
     });
   }
   return dbPromise;
@@ -129,7 +128,7 @@ export const idbAll = async (s) => {
 };
 export const idbCount = (s) => idb(s, 'readonly', (st) => st.count());
 
-// ---------- Settings / feedback / onboarding ----------
+// ---------- Settings / feedback ----------
 function lsJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
@@ -156,9 +155,6 @@ export function addFeedback(item) {
   emit('feedback');
   return all;
 }
-
-export const isOnboarded = () => localStorage.getItem(LS_ONBOARDED) === '1';
-export const setOnboarded = () => localStorage.setItem(LS_ONBOARDED, '1');
 
 // ---------- Workspace (notes + derived chunks) ----------
 export const state = {
@@ -264,6 +260,11 @@ export function duplicateOf(content) {
 // ---------- Embedding engine (transformers.js MiniLM, lazy) ----------
 // status: idle → loading → ready | error. The app is fully usable in lexical
 // mode while the model loads or if it never loads.
+//
+// The model is 22 MB, so nothing downloads it until it is needed: a question in
+// the visitor's own words, a note without a vector, or the semantic benchmark.
+// The sample notes and the suggested questions come with vectors that this same
+// model made (seed-vectors.json), so the map and those questions work at once.
 export const embedder = {
   status: 'idle',
   progress: 0,
@@ -274,7 +275,48 @@ export const embedder = {
   _cache: new Map(),       // `${modelId}:${contentHash}` → Float32Array (session)
   _indexReady: null,
 
+  _questions: new Map(),   // suggested question → Float32Array
+  _prepared: null,
+
   invalidate() { this._indexReady = null; },
+
+  // Vectors that already exist: shipped with the page, or made here before.
+  prepare() {
+    this._prepared ||= (async () => {
+      if (this.current().id === 'minilm') {
+        try {
+          const file = await (await fetch('./seed-vectors.json')).json();
+          const read = (text) => new Float32Array(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer);
+          for (const [hash, text] of Object.entries(file.chunks)) this._cache.set(`${file.model}:${hash}`, read(text));
+          for (const [question, text] of Object.entries(file.questions)) this._questions.set(question, read(text));
+        } catch { /* the model makes them instead */ }
+      }
+      await this._recall();
+      emit('embedder');
+    })();
+    return this._prepared;
+  },
+
+  async _recall() {
+    for (const c of state.chunks) {
+      if (this.getVec(c)) continue;
+      const saved = await idbGet('embeddings', this._key(c.contentHash)).catch(() => null);
+      if (saved) this._cache.set(this._key(c.contentHash), new Float32Array(saved));
+    }
+  },
+
+  // True when every chunk has a vector, with or without the model in memory.
+  hasIndex() { return state.chunks.length > 0 && state.chunks.every(c => this.getVec(c)); },
+
+  // True when this question can be ranked by meaning without a download.
+  canAnswerNow(question) {
+    return this.hasIndex() && (this.status === 'ready' || (this.current().id === 'minilm' && this._questions.has(question)));
+  },
+
+  async embedQuestion(question) {
+    const known = this.current().id === 'minilm' && this._questions.get(question);
+    return known || this.embed(question);
+  },
 
   current() {
     return EMBEDDERS.find(e => e.id === loadSettings().embedder) || EMBEDDERS[0];
@@ -286,10 +328,11 @@ export const embedder = {
     this._loading = null;
     this._modelId = null;
     this._indexReady = null;
+    this._prepared = null;
     this.status = 'idle';
     this.progress = 0;
     this.error = null;
-    emit('embedder');
+    this.prepare();
   },
 
   _key(contentHash) { return `${this.current().id}:${contentHash}`; },
@@ -309,7 +352,7 @@ export const embedder = {
         env.useBrowserCache = true;
         this._pipe = await pipeline('feature-extraction', want.hf, {
           progress_callback: (d) => {
-            if (d && typeof d.progress === 'number') {
+            if (typeof d?.progress === 'number' && /\.onnx$/.test(d.file || '')) { // the model itself, not its small files
               this.progress = Math.max(this.progress, Math.round(d.progress));
               emit('embedder');
             }
@@ -322,6 +365,7 @@ export const embedder = {
       } catch (err) {
         this.status = 'error';
         this.error = err;
+        this._loading = null; // so a later try starts again
         emit('embedder');
         throw err;
       }
@@ -340,15 +384,10 @@ export const embedder = {
   async ensureIndex(onProgress) {
     if (this._indexReady) return this._indexReady;
     this._indexReady = (async () => {
-      await this.load();
-      const missing = [];
-      for (const c of state.chunks) {
-        const key = this._key(c.contentHash);
-        if (this._cache.has(key)) continue;
-        const cached = await idbGet('embeddings', key).catch(() => null);
-        if (cached) this._cache.set(key, new Float32Array(cached));
-        else missing.push(c);
-      }
+      await this.prepare();
+      await this._recall();
+      const missing = state.chunks.filter(c => !this.getVec(c));
+      if (missing.length) await this.load();
       for (let i = 0; i < missing.length; i++) {
         const c = missing[i];
         const key = this._key(c.contentHash);
@@ -359,6 +398,7 @@ export const embedder = {
         // yield so a big import never freezes the UI
         if (i % 4 === 3) await new Promise(r => setTimeout(r, 0));
       }
+      if (missing.length) emit('embedder');
     })();
     try { await this._indexReady; } catch (err) { this._indexReady = null; throw err; }
     return this._indexReady;
@@ -384,7 +424,8 @@ export const embedder = {
   async clearCache() {
     this._cache.clear();
     this._indexReady = null;
+    this._prepared = null;
     await idbClear('embeddings');
-    emit('embedder');
+    await this.prepare();
   },
 };

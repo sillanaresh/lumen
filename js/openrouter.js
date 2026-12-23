@@ -10,8 +10,8 @@ export class AskError extends Error {
 
 export const ERROR_HELP = {
   'no-key': 'Add a free OpenRouter key in Settings to generate answers. Retrieval already ran locally.',
-  'auth': 'OpenRouter rejected the API key (401). Re-check it in Settings — keys start with "sk-or-".',
-  'rate-limit': 'Rate limited by OpenRouter (429). Free models throttle aggressively — wait a moment and retry, or pick another model in Settings.',
+  'auth': 'OpenRouter rejected the API key (401). Check it in Settings. Keys start with "sk-or-".',
+  'rate-limit': 'Rate limited by OpenRouter (429). Free models have low limits. Wait a moment and try again, or pick another model in Settings.',
   'network': 'Could not reach OpenRouter. Check your connection and retry.',
   'empty': 'The model returned an empty response. Retry, or switch models in Settings.',
   'api': 'OpenRouter returned an error. Retry, or switch models in Settings.',

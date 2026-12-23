@@ -1,24 +1,22 @@
 # Lumen — manual test walkthrough
 
-Automated coverage: open `test.html` (23 unit checks on the pure pipeline). This
+Automated coverage: open `test.html` (37 unit checks on the pure pipeline). This
 walkthrough covers the stateful/UI paths the unit tests can't. Run against
 `python3 -m http.server 8000` → `http://localhost:8000`.
 
 Reset between full passes: Settings → *Reset workspace…* → type `RESET`, and
 clear site data for a true first-run.
 
-## First run & onboarding
-1. Open the app in a clean profile → 3-step welcome tour appears. *Skip tour* dismisses it permanently (reload to confirm it stays gone).
-2. Default view is the Graph with 12 seeded notes; stats line shows notes/links/chunks.
-
-## Graph
-3. Drag a node; hover shows a preview card; click opens the note in Library.
-4. Toggle *Semantic links* → AI pill shows download progress → edges re-render with cosine labels. (Offline: a toast reports the failure and tag links keep working.)
-5. *List view* shows the screen-reader alternative with per-note link lists.
+## Map
+1. Open the app in a clean profile. The map shows 12 lit notes, no pop-up, and nothing is fetched from another site.
+2. Press a suggested question. Five notes stay lit with their scores, and the network panel stays quiet.
+3. Press "What is the capital of Finland?". Every light goes out and Lumen says the notes don't cover it.
+4. Type your own question. The ranking by shared words shows while the model downloads, then the ranking by meaning replaces it. Offline, the ranking by words stands.
+5. Drag a note, scroll to come closer, switch to *Shared tags*, and press a note to open it.
 
 ## Library
 6. Select notes; filter by search text and by tag chip (toggle off again).
-7. The right rail shows Connections, Semantic neighbors (after model load), and the Chunk map. Clicking a chunk-map row highlights that chunk above the note with a fading callout.
+7. The right rail shows Connections, the closest notes by meaning, and its passages. Clicking a chunk-map row highlights that chunk above the note with a fading callout.
 8. *New note* → save with a `# heading` and ~2 paragraphs → toast confirms, note appears in list/graph, chunk map shows ≥1 chunk. Edit it; delete it (confirm dialog).
 9. Edit a *seeded* note → Eval Lab later shows the corpus-drift warning.
 
@@ -57,5 +55,5 @@ clear site data for a true first-run.
 31. URL: a Medium/blog article imports with images replaced by `(image: caption)`; a login-walled page is detected and explained; a bogus domain reports the reader as unreachable; a >25s page times out with guidance.
 
 ## Shell
-32. ⌘K palette: type a word from a note → note results navigate; commands (Run benchmark, Settings, New note) work; arrow keys + Enter navigate. Legacy hash `#eval` redirects to the Eval Lab. Narrow window (<920px): bottom nav appears, graph is replaced by a notice, Library/Ask/Lab remain usable.
+32. ⌘K palette: type a word from a note → note results navigate; commands (Run benchmark, Settings, New note) work; arrow keys + Enter navigate. Legacy hash `#eval` redirects to the Eval Lab. On a phone the pages are at the bottom, a note opens as its own page, and the evidence is under the question.
 33. Headless check: `#/lab?auto=retrieval` auto-runs the lexical benchmark and writes machine-readable JSON into `<pre id="results">`.

@@ -1,28 +1,14 @@
 # Lumen
 
-> Private notes AI, measured in the open.
+Notes that show their work. Live at [lumen.nareshsilla.com](https://lumen.nareshsilla.com).
 
-Lumen is a local-first knowledge graph for notes with **transparent RAG**: every AI answer ships with its evidence — the retrieved chunks and their scores, the exact prompt that left your browser, the token count, the cost — and the retrieval quality is measured by a **published benchmark you can run yourself, inside the app**.
+Ask your notes a question. The ones that hold the answer light up on a map, and you can see how well each one matched and the exact text a model would receive. If your notes don't cover the question, Lumen says so before it calls a model. It all runs in the browser: there is no server and no account.
 
-**Live demo:** [sillanaresh.github.io/lumen](https://sillanaresh.github.io/lumen/)
+It starts with 12 sample notes on how to learn, so there is something to ask at once.
 
-## The thesis
+## Does it work?
 
-Most AI note tools ask you to trust a black box. Lumen is built on the opposite bet: an AI product earns trust by **showing its work and publishing its numbers**.
-
-That turns into three product commitments:
-
-1. **Local-first.** Notes, embeddings, eval runs, feedback, and your API key live in this browser. No account, no server, no analytics in the app. Semantic search runs on a 22 MB MiniLM model *inside the page* (transformers.js).
-2. **Transparent.** The Evidence panel shows the full question → retrieval → prompt → answer path for every ask. Citations like `[n02.1]` point at stable chunks; clicking one opens the source note at that passage.
-3. **Measured.** The Eval Lab runs a 58-case benchmark — including 8 *no-answer traps* that test hallucination resistance — against the **same pure functions** the Ask feature calls. Runs persist locally, are comparable side-by-side, and export to JSON/Markdown.
-
-## Honest refusal, by design
-
-If even the best retrieved chunk scores below a confidence threshold, Lumen answers **"Your notes don't seem to cover this"** — *before* any model call — with a link to what was searched and an explicit "ask the model anyway" override. Refusing on weak retrieval is cheaper, faster, and more honest than asking a model not to hallucinate and hoping.
-
-## Does it actually work?
-
-Run it yourself: open the **Eval Lab** tab → *Run benchmark*. Lexical mode finishes in seconds with no API key or model download. Results below are from the seeded corpus (12 notes, 58 cases):
+Open the **Eval Lab** and run it yourself. It asks 58 questions with known answers, 8 of which have no answer in the notes, and it uses the same code as the Ask page. Ranking by shared words takes a few seconds and needs no key and no download. These are the results for the sample notes:
 
 | Run | Mode | Top-k | Cases | Hit@1 | Hit@5 | MRR | Whole-note Hit@5 | Lift | No-answer | p50 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -32,90 +18,47 @@ Run it yourself: open the **Eval Lab** tab → *Run benchmark*. Lexical mode fin
 | 2026-06-12 | semantic · MiniLM | 5 | 58 | **86%** | **100%** | **0.92** | 98% | +2% | **100%** | 2ms |
 | 2026-06-12 | semantic · BGE-small | 5 | 58 | 84% | 100% | 0.92 | 98% | +2% | **50%** | 4ms |
 
-What the experiments actually taught us (full analysis in the eval report):
+- **Ranking by meaning finds the right note first more often**: 86% against 76% for shared words. It also declines both of the unanswerable questions that fooled shared words.
+- **A larger model is not always safer.** BGE-small ranks as well as MiniLM, but it declines only half of the unanswerable questions, because its scores run higher and the limit was set for MiniLM. Each model needs its own limit.
+- **Splitting notes into passages adds nothing here**, because each sample note fits in one passage. It matters for long PDFs and web pages.
 
-- **Semantic retrieval earns its keep**: +10 points of Hit@1 over keywords, and it fixes *both* hallucination traps that fooled the lexical gate (incidental keyword overlap like *"model"* matching the *Mental models* title doesn't fool cosine similarity).
-- **The "better" embedder scored worse where it matters most.** BGE-small matches MiniLM on ranking but drops refusal accuracy to 50% — its similarity scores run hotter, so the no-answer threshold calibrated for MiniLM lets weak matches through. *Confidence thresholds don't transfer across embedders* — which is why the embedder is user-selectable and every eval run records which one produced it.
-- **Chunking shows zero lift here by construction** — each seeded note fits in one chunk. Its value appears on long PDF/URL imports and in citation granularity (answers point at the exact passage).
+The questions are in [`benchmark.json`](benchmark.json), and the method and its limits are in [`docs/eval-report.md`](docs/eval-report.md).
 
-With an API key, the Lab also scores **generation**: citation precision, LLM-judged faithfulness (strict-JSON judge, defensive parsing, errors counted visibly), and whether the model refuses the traps. And the **Benchmark Builder** drafts cases for *your own* corpus — questions generated from specific chunks so the gold label is provenance, every case human-approved, or upload your own JSON.
+With an [OpenRouter](https://openrouter.ai) key, the Lab also checks written answers: whether the citations point to the right notes, whether the answer sticks to the passages, and whether the model declines when it should. It can also write test questions for your own notes, and you check each one.
 
-Benchmark: [`benchmark.json`](benchmark.json) · Methodology and caveats: [`docs/eval-report.md`](docs/eval-report.md)
+## What leaves your device
 
-## What leaves your machine
-
-"Local-first" is a precise claim, not a slogan. Exactly three actions send data out, all user-initiated:
-
-| Action | What is sent | To whom |
+| What you do | What is sent | To whom |
 |---|---|---|
-| Ask (with API key) | The retrieved chunks shown in Evidence + your question | OpenRouter, with **your** key, to the model **you** chose |
-| URL import | The URL you paste | r.jina.ai, which returns a readable copy |
-| Send feedback | A GitHub issue draft you see before posting | GitHub, only if you submit it |
-| Opening Settings | A plain GET for the public model catalog (nothing about you) | OpenRouter |
+| Ask, with a key | Your question and the passages in the Evidence panel | OpenRouter, and the model you chose |
+| Import a web page | Its address | r.jina.ai, which returns the text |
+| Open Settings | A request for the public list of models | OpenRouter |
+| Send feedback | A GitHub draft that you read first | GitHub, if you post it |
 
-The API key itself is **optional**: notes, graph, search, retrieval, and the Eval Lab's retrieval metrics all run with no key at all — only answer *generation* needs one.
+Notes, PDFs, test runs, ratings and the key stay in the browser. The language model (22 MB) is downloaded once from Hugging Face, when someone first asks something in their own words, adds a note, or tests ranking by meaning. The sample notes and the four suggested questions come with vectors that the same model made (`seed-vectors.json`), so they work without it.
 
-Everything else — notes, PDFs (parsed in-browser by pdf.js), embeddings, eval runs, feedback, your key — stays in the browser. Clear site data and it's gone.
+## How it is built
 
-## Architecture
+There is no framework and no build step. The files are served as they are.
 
-Zero build step. No framework. The app is plain ES modules served statically:
-
-```
-index.html          app shell (≈60 lines)
-css/app.css         hand-rolled design system
-js/
-  pipeline.js       THE CORE — pure functions: chunking, scoring, retrieval,
-                    no-answer gate, prompt builder, eval metrics. No DOM, no
-                    storage, no network. Ask and the Eval Lab both call these.
-  store.js          workspace state, localStorage/IndexedDB, embedding engine
-  openrouter.js     streaming BYOK client with typed errors
-  ui.js             DOM helpers, modal, toasts
-  app.js            shell: router, ⌘K palette, settings, onboarding, import
-  views/            library · graph · ask · lab · about
-benchmark.json      58 eval cases (authored before tuning)
-test.html           zero-dependency unit tests for pipeline.js (open it)
-```
-
-Key invariant: **the eval measures the real pipeline.** `views/ask.js` and `views/lab.js` import the same `rankChunks` / `isNoAnswer` / `buildPrompt` from `pipeline.js`, so benchmark numbers can't drift from production behavior.
-
-| Area | Choice |
+| File | What it does |
 |---|---|
-| Retrieval | ~300-token chunks (15% overlap, markdown-aware, code fences intact) · blend of 0.72·cosine + 0.28·keyword · linear scan (no vector DB needed at this scale) |
-| Embeddings | MiniLM-L6-v2 via transformers.js, cached in IndexedDB by content hash |
-| Generation | OpenRouter BYOK, streaming, free-tier models, mandatory chunk citations |
-| Graph | D3 force layout — nodes are notes, edges are shared tags or note-vector cosine |
-| Storage | localStorage (notes, settings, feedback) + IndexedDB (vectors, eval runs) |
-| Sanitization | Marked + DOMPurify for all rendered markdown |
+| `js/pipeline.js` | The core, as pure functions: splitting, scoring, ranking, declining, building the prompt, and the test's measurements. The Ask page and the Eval Lab both use it. |
+| `js/asking.js` | One question from start to finish. The map and the Ask page share it. |
+| `js/store.js` | Notes, settings, saved vectors, and the language model (transformers.js). |
+| `js/map-layout.js` | Finds a place for every note, always the same one for the same notes and screen. |
+| `js/openrouter.js` | The only place where text from a note can leave the browser. |
+| `js/views/` | The pages: the map (`graph.js`), Library, Ask, Eval Lab and About. |
+| `fonts/`, `vendor/` | Instrument Sans and Newsreader (Open Font License), marked (MIT) and DOMPurify (Apache 2.0 or MPL 2.0). |
 
-Why these trade-offs were chosen over the alternatives: [`docs/DECISIONS.md`](docs/DECISIONS.md)
+The reasons behind the choices, with what was rejected, are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
-## Run it locally
+## Working on it
 
 ```bash
-git clone https://github.com/sillanaresh/lumen.git
-cd lumen
 python3 -m http.server 8000
 ```
 
-Open `http://localhost:8000`. (A server is required — the app uses ES modules and fetches `benchmark.json`.)
+Open `http://localhost:8000`, and `http://localhost:8000/test.html` for the 37 unit tests. [`TESTING.md`](TESTING.md) lists what to try by hand. If you change a sample note or a suggested question, its ready-made vector no longer matches, and the model makes a new one in the browser.
 
-- Tests: open `http://localhost:8000/test.html` — 23 checks on the pure pipeline.
-- Manual walkthrough: [`TESTING.md`](TESTING.md)
-
-## Deploy
-
-- **GitHub Pages:** serve the repo root. Already live.
-- **Vercel:** import the repo, framework preset *Other*, no build command, output directory `.`. [`vercel.json`](vercel.json) sets clean static headers.
-
-## Roadmap
-
-- Per-embedder calibration of the no-answer confidence gate — the experiments above showed thresholds don't transfer between embedding models.
-- Benchmark cases over imported PDFs — long-document retrieval is where chunking earns its keep.
-- Optional sync to a user-owned folder, keeping the no-server promise.
-
-Shipped from earlier roadmaps: generation-quality evals (citation precision, LLM-judged faithfulness, refusal scoring), the Benchmark Builder for custom corpora, and selectable local embedding models.
-
----
-
-Built by [Naresh Silla](https://github.com/sillanaresh) as an AI product portfolio project. MIT License.
+Made by [Naresh Silla](https://nareshsilla.com). MIT License.

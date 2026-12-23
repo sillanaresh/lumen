@@ -1,5 +1,7 @@
 // ui.js — tiny DOM + formatting helpers shared by every view. No app state here.
 
+import { stripMarkdown } from './pipeline.js';
+
 export function escapeHtml(s) {
   return String(s ?? '')
     .replaceAll('&', '&amp;')
@@ -21,16 +23,16 @@ export function el(tag, attrs = {}, html = '') {
 }
 
 export function pct(n) {
-  return Number.isFinite(n) ? `${Math.round(n * 100)}%` : '—';
+  return Number.isFinite(n) ? `${Math.round(n * 100)}%` : 'n/a';
 }
 
 export function fmtMs(ms) {
-  if (!Number.isFinite(ms)) return '—';
+  if (!Number.isFinite(ms)) return 'n/a';
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
 export function fmtBytes(n) {
-  if (!Number.isFinite(n)) return '—';
+  if (!Number.isFinite(n)) return 'n/a';
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -44,7 +46,12 @@ export function timeAgo(iso) {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-// Score bar with numeric label — color is never the only signal.
+// The start of a note in plain words, without the title that opens it.
+export function snippet(note, length) {
+  return stripMarkdown(String(note.content || '').replace(/^\s*#[^\n]*\n/, '')).slice(0, length).replace(/\s+\S*$/, '');
+}
+
+// Score bar with numeric label ; colour is never the only signal.
 export function scoreBar(score, max = 1) {
   const v = Math.max(0, Math.min(1, (score || 0) / max));
   const w = Math.max(3, Math.round(v * 100));
@@ -153,7 +160,7 @@ export function countUp(el, duration = 750) {
   requestAnimationFrame(frame);
 }
 
-// Sanitized markdown rendering (Marked + DOMPurify are global CDN scripts).
+// Sanitized markdown rendering (Marked and DOMPurify are global scripts from /vendor).
 export function renderMarkdown(md) {
   const html = window.marked ? window.marked.parse(String(md ?? '')) : escapeHtml(md);
   return window.DOMPurify ? window.DOMPurify.sanitize(html) : html;

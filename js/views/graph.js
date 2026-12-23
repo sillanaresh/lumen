@@ -1,246 +1,309 @@
-// views/graph.js — D3 force-directed map of the workspace.
-// Nodes are notes (never chunks). Edges: shared tags, or semantic similarity
-// between note vectors (mean of chunk embeddings) when the local model is ready.
+// views/graph.js: the map. Every light is a note, and notes with a similar
+// meaning are near each other. Ask something and the notes that hold the answer
+// stay lit: that is the whole retrieval step, on one screen.
 
-import { state, on, embedder } from '../store.js';
-import { cosine, stripMarkdown } from '../pipeline.js';
-import { escapeHtml, toast, infoTip } from '../ui.js';
+import { state, on, embedder, corpusMatchesSeed } from '../store.js';
+import { cosine, NO_ANSWER_THRESHOLD } from '../pipeline.js';
+import { ask, latest, warmUp, SUGGESTIONS } from '../asking.js';
+import { layout, placeQuestion } from '../map-layout.js';
+import { escapeHtml, snippet } from '../ui.js';
 import { openNote } from './library.js';
+import { navigate } from '../app.js';
 
-let edgeMode = 'tags'; // 'tags' | 'semantic'
-let sim = null;
+let linkBy = 'meaning'; // 'meaning' | 'tags'
+let cleared = null;     // the question the visitor has put away
 let unsubs = [];
+let map = null;         // the parts and places of the map on the screen
 
-// One palette per theme: glowing pastels on night, inked hues on paper.
-const PALETTE_DARK = ['#ffd166', '#7dd3fc', '#c4b5fd', '#f0abfc', '#86efac', '#fca5a5', '#fdba74', '#67e8f9'];
-const PALETTE_LIGHT = ['#b8830a', '#0e7490', '#7c3aed', '#be185d', '#15803d', '#b91c1c', '#c2410c', '#0369a1'];
-function tagColor(tag) {
-  const palette = document.documentElement.dataset.theme === 'dark' ? PALETTE_DARK : PALETTE_LIGHT;
-  let h = 0;
-  for (const ch of tag || '') h = (h * 31 + ch.charCodeAt(0)) | 0;
-  return palette[Math.abs(h) % palette.length];
-}
-const nodeColor = (n) => tagColor((n.tags || [])[0] || n.title);
+// "Spaced repetition: forgetting is the point" is "Spaced repetition" on the map.
+const short = (title) => { const start = title.split(/[:(,]/)[0].trim(); return start.length > 8 ? start : title; };
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const COUNT = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
 
 export function render(root) {
+  const n = state.notes.length;
+  const count = `${COUNT[n] || n} note${n === 1 ? '' : 's'}`;
   root.innerHTML = `
-    <div class="graph-wrap">
-      <div class="graph-overlay graph-overlay-tl">
-        <div class="kicker">Workspace map</div>
-        <div id="graph-stats" class="dim"></div>
-      </div>
-      <div class="graph-overlay graph-overlay-tr">
-        <div class="seg" role="tablist" aria-label="Edge mode">
-          <button id="gm-tags" role="tab" class="seg-btn ${edgeMode === 'tags' ? 'seg-active' : ''}">Tag links</button>
-          <button id="gm-sem" role="tab" class="seg-btn ${edgeMode === 'semantic' ? 'seg-active' : ''}">Semantic links</button>
+    <div class="map" data-state="idle">
+      <div class="map-stage">
+        <div class="map-world">
+          <svg class="map-lines" aria-hidden="true"><g class="map-links"></g><g class="map-beams"></g></svg>
+          ${state.notes.map((note, i) => `
+            <button class="map-note" data-i="${i}" aria-label="${escapeHtml(note.title)}"><i></i><span>${escapeHtml(short(note.title))}</span><b class="mono"></b></button>`).join('')}
+          <div class="map-question" hidden><i></i><span>Your question</span></div>
         </div>
-        ${infoTip('Tag links connect notes that share a tag you gave them — explicit structure. Semantic links are computed from meaning: each note is embedded into a vector by a small model running in this browser, and notes whose vectors point the same way get linked, even with zero words in common.', { wide: true })}
-        <button id="graph-list-toggle" class="btn btn-ghost btn-sm" aria-pressed="false" title="Accessible list of nodes and edges">List view</button>
       </div>
-      <div class="graph-overlay graph-overlay-br dim mono">drag · scroll to zoom · click a node to open</div>
-      <svg id="graph-svg" role="application" aria-label="Knowledge graph. Use list view for a screen-reader friendly alternative."></svg>
-      <div id="graph-list" class="graph-list" hidden></div>
-      <div id="graph-hover" class="hover-card" hidden></div>
-      <div class="graph-mobile-note">The graph needs a wider screen — use Library and Ask here, or rotate your device.</div>
-    </div>
-  `;
-  root.querySelector('#gm-tags').addEventListener('click', () => setMode(root, 'tags'));
-  root.querySelector('#gm-sem').addEventListener('click', () => setMode(root, 'semantic'));
-  root.querySelector('#graph-list-toggle').addEventListener('click', (e) => {
-    const list = root.querySelector('#graph-list');
-    const show = list.hidden;
-    list.hidden = !show;
-    e.currentTarget.setAttribute('aria-pressed', String(show));
-  });
+      <header class="map-head">
+        <h1>Ask these notes something</h1>
+        <p>${count}${corpusMatchesSeed() ? ' on how to learn' : ' of yours'}. The ones that hold the answer light up.</p>
+      </header>
+      <div class="map-by seg" role="group" aria-label="What links the notes">
+        <button class="seg-btn" data-by="meaning">Similar meaning</button>
+        <button class="seg-btn" data-by="tags">Shared tags</button>
+      </div>
+      <div class="map-ask">
+        <div class="map-say" aria-live="polite"></div>
+        <form class="map-form">
+          <input class="input" aria-label="Ask your notes" placeholder="Ask in your own words" autocomplete="off" enterkeyhint="send" />
+          <button class="btn btn-primary">Ask</button>
+        </form>
+      </div>
+      <div class="hover-card" hidden></div>
+    </div>`;
 
-  draw(root);
-  unsubs.forEach(u => u());
-  const onTheme = () => { if (document.body.contains(root.firstElementChild)) draw(root); };
-  window.addEventListener('lumen:theme', onTheme);
-  unsubs = [
-    on('notes', () => document.body.contains(root.firstElementChild) && draw(root)),
-    on('embedder', () => {
-      if (edgeMode === 'semantic' && embedder.status === 'ready' && document.body.contains(root.firstElementChild)) draw(root);
-    }),
-    () => window.removeEventListener('lumen:theme', onTheme),
-  ];
-}
-
-function setMode(root, mode) {
-  edgeMode = mode;
-  root.querySelector('#gm-tags').classList.toggle('seg-active', mode === 'tags');
-  root.querySelector('#gm-sem').classList.toggle('seg-active', mode === 'semantic');
-  if (mode === 'semantic' && embedder.status !== 'ready') {
-    toast('Loading the local embedding model (~22 MB, cached after first load)…', { kind: 'info' });
-    embedder.ensureIndex().then(() => draw(root)).catch(() =>
-      toast('Local model failed to load — semantic links unavailable, tag links still work.', { kind: 'error' }));
-  }
-  draw(root);
-}
-
-function buildEdges(nodes) {
-  const edges = [];
-  if (edgeMode === 'semantic' && embedder.status === 'ready') {
-    const vecs = new Map(nodes.map(n => [n.id, embedder.noteVec(n.id)]));
-    for (let i = 0; i < nodes.length; i++) {
-      const sims = [];
-      for (let j = 0; j < nodes.length; j++) {
-        if (i === j) continue;
-        const a = vecs.get(nodes[i].id), b = vecs.get(nodes[j].id);
-        if (!a || !b) continue;
-        const s = cosine(a, b);
-        if (s > 0.3) sims.push({ j, s });
-      }
-      sims.sort((a, b) => b.s - a.s).slice(0, 3).forEach(({ j, s }) => {
-        if (i < j) edges.push({ source: nodes[i].id, target: nodes[j].id, weight: s, label: `cosine ${s.toFixed(2)}` });
-      });
-    }
-    return edges;
-  }
-  for (let i = 0; i < nodes.length; i++) {
-    const a = new Set(nodes[i].tags || []);
-    for (let j = i + 1; j < nodes.length; j++) {
-      const shared = (nodes[j].tags || []).filter(t => a.has(t));
-      if (shared.length) edges.push({ source: nodes[i].id, target: nodes[j].id, weight: shared.length / 3, label: shared.join(', ') });
-    }
-  }
-  return edges;
-}
-
-function draw(root) {
-  const d3 = window.d3;
-  const svgEl = root.querySelector('#graph-svg');
-  if (!d3 || !svgEl) return;
-  const nodes = state.notes.map(n => ({ ...n }));
-  const edges = buildEdges(state.notes);
-
-  root.querySelector('#graph-stats').textContent =
-    `${nodes.length} notes · ${edges.length} ${edgeMode === 'semantic' ? 'semantic' : 'tag'} links · ${state.chunks.length} chunks indexed`;
-
-  renderListAlternative(root, nodes, edges);
-
-  sim?.stop();
-  const svg = d3.select(svgEl);
-  svg.selectAll('*').remove();
-  const { width, height } = svgEl.getBoundingClientRect();
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  // Soft halo behind each node — the "lumen" of the graph.
-  const glow = svg.append('defs').append('filter')
-    .attr('id', 'node-glow').attr('x', '-70%').attr('y', '-70%').attr('width', '240%').attr('height', '240%');
-  glow.append('feGaussianBlur').attr('stdDeviation', 3.2).attr('result', 'halo');
-  const merge = glow.append('feMerge');
-  merge.append('feMergeNode').attr('in', 'halo');
-  merge.append('feMergeNode').attr('in', 'SourceGraphic');
-
-  const g = svg.append('g');
-
-  svg.call(d3.zoom().scaleExtent([0.4, 3]).on('zoom', (e) => g.attr('transform', e.transform)));
-
-  const link = g.append('g').selectAll('line').data(edges).join('line')
-    .attr('class', 'graph-link')
-    .attr('stroke-width', d => 0.8 + d.weight * 1.6);
-
-  const node = g.append('g').selectAll('g').data(nodes).join('g').attr('class', 'graph-node');
-
-  const degree = new Map();
-  edges.forEach(e => {
-    degree.set(e.source, (degree.get(e.source) || 0) + 1);
-    degree.set(e.target, (degree.get(e.target) || 0) + 1);
-  });
-  const radius = (d) => 9 + Math.min(8, (degree.get(d.id) || 0) * 1.1);
-
-  const circles = node.append('circle')
-    .attr('r', reduceMotion ? radius : 0)
-    .attr('fill', d => nodeColor(d) + '33')
-    .attr('stroke', d => nodeColor(d))
-    .attr('stroke-width', 1.6)
-    .attr('filter', 'url(#node-glow)');
-
-  node.append('text')
-    .attr('class', 'graph-label')
-    .attr('dy', d => 22 + Math.min(8, (degree.get(d.id) || 0) * 1.1))
-    .attr('text-anchor', 'middle')
-    .attr('opacity', reduceMotion ? 1 : 0)
-    .text(d => d.title.length > 26 ? d.title.slice(0, 24) + '…' : d.title);
-
-  if (!reduceMotion) {
-    circles.transition().duration(550).delay((d, i) => 60 + i * 45)
-      .ease(d3.easeBackOut.overshoot(1.6)).attr('r', radius);
-    node.selectAll('text').transition().duration(400).delay((d, i) => 220 + i * 45).attr('opacity', 1);
-    link.attr('opacity', 0).transition().duration(500).delay((d, i) => 350 + i * 18).attr('opacity', 1);
-  }
-
-  const hover = root.querySelector('#graph-hover');
-  node
-    .on('mouseenter', function (event, d) {
-      hover.hidden = false;
-      hover.innerHTML = `
-        <div class="hover-title">${escapeHtml(d.title)}</div>
-        <div class="hover-tags">${(d.tags || []).map(t => `<span class="minitag" style="color:${tagColor(t)}">${escapeHtml(t)}</span>`).join('')}</div>
-        <div class="hover-snippet dim">${escapeHtml(stripMarkdown(d.content).slice(0, 140))}…</div>
-        <div class="hover-cta mono">click to open</div>`;
-      d3.select(this).select('circle').attr('stroke-width', 3);
-      link.classed('graph-link-hot', l => l.source.id === d.id || l.target.id === d.id);
-    })
-    .on('mousemove', (event) => {
-      const r = root.querySelector('.graph-wrap').getBoundingClientRect();
-      hover.style.left = Math.min(event.clientX - r.left + 14, r.width - 280) + 'px';
-      hover.style.top = Math.min(event.clientY - r.top + 10, r.height - 160) + 'px';
-    })
-    .on('mouseleave', function () {
-      hover.hidden = true;
-      d3.select(this).select('circle').attr('stroke-width', 1.6);
-      link.classed('graph-link-hot', false);
-    })
-    .on('click', (event, d) => openNote(d.id));
-
-  node.call(d3.drag()
-    .on('start', (e, d) => { if (!e.active) sim.alphaTarget(0.25).restart(); d.fx = d.x; d.fy = d.y; })
-    .on('drag', (e, d) => { d.fx = e.x; d.fy = e.y; })
-    .on('end', (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
-
-  sim = d3.forceSimulation(nodes)
-    .force('link', d3.forceLink(edges).id(d => d.id).distance(d => 130 - d.weight * 30).strength(d => 0.2 + d.weight * 0.3))
-    .force('charge', d3.forceManyBody().strength(-320))
-    .force('center', d3.forceCenter(width / 2, height / 2))
-    .force('collide', d3.forceCollide(34));
-
-  const tick = () => {
-    link.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
-      .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
-    node.attr('transform', d => `translate(${d.x},${d.y})`);
+  const $ = (q) => root.querySelector(q);
+  map = {
+    root: $('.map'), stage: $('.map-stage'), world: $('.map-world'), notes: [...root.querySelectorAll('.map-note')],
+    links: $('.map-links'), beams: $('.map-beams'), svg: $('.map-lines'), question: $('.map-question'), say: $('.map-say'),
+    places: [], edges: [], size: null, view: { k: 1, x: 0, y: 0 }, fit: 1,
   };
 
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    sim.stop();
-    for (let i = 0; i < 200; i++) sim.tick(); // settle statically, no animation
-    tick();
-  } else {
-    // pre-settle so the first painted frame is already composed
-    for (let i = 0; i < 80; i++) sim.tick();
-    tick();
-    sim.on('tick', tick);
-  }
+  const input = $('.map-form input');
+  $('.map-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = input.value.trim();
+    if (!q) return input.focus();
+    input.value = '';
+    input.blur();
+    ask(q);
+  });
+  input.addEventListener('input', warmUp);
+  root.querySelectorAll('[data-by]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.by === linkBy));
+    b.classList.toggle('seg-active', b.dataset.by === linkBy);
+    b.addEventListener('click', () => { linkBy = b.dataset.by; render(root); });
+  });
+
+  say();
+  arrange();
+  light(false);
+  notesListen(root);
+  moveAround();
+
+  unsubs.forEach(u => u());
+  const here = () => map && document.body.contains(map.root);
+  const again = () => { if (here()) { arrange(); light(false); } };
+  let ready = embedder.hasIndex();
+  const watch = new ResizeObserver(() => {
+    const r = map?.stage.getBoundingClientRect();
+    if (here() && map.size && (Math.abs(r.width - map.size.width) > 1 || Math.abs(r.height - map.size.height) > 1)) again();
+  });
+  watch.observe(map.stage);
+  unsubs = [
+    () => watch.disconnect(),
+    on('notes', () => here() && render(root)),
+    on('ask', () => { if (here()) { cleared = null; say(); light(true); } }),
+    on('embedder', () => {
+      if (!here()) return;
+      if (embedder.hasIndex() !== ready) { ready = !ready; again(); }
+      const line = map.say.querySelector('[data-waiting]');
+      if (line) line.textContent = waiting();
+    }),
+  ];
+  // The first text is measured in the page's own font.
+  if (document.fonts?.status !== 'loaded') document.fonts?.ready.then(again);
 }
 
-// Screen-reader / keyboard alternative to the canvas.
-function renderListAlternative(root, nodes, edges) {
-  const list = root.querySelector('#graph-list');
-  list.innerHTML = `
-    <h3 class="rail-title">Notes (${nodes.length})</h3>
-    ${nodes.map(n => {
-      const linked = edges
-        .filter(e => (e.source.id ?? e.source) === n.id || (e.target.id ?? e.target) === n.id)
-        .map(e => {
-          const otherId = (e.source.id ?? e.source) === n.id ? (e.target.id ?? e.target) : (e.source.id ?? e.source);
-          return nodes.find(x => x.id === otherId)?.title;
-        }).filter(Boolean);
-      return `<div class="graph-list-row">
-        <button class="rail-link" data-id="${escapeHtml(n.id)}"><span>${escapeHtml(n.title)}</span><span class="mono dim">${linked.length} links</span></button>
-        ${linked.length ? `<div class="dim graph-list-links">linked: ${linked.map(escapeHtml).join(' · ')}</div>` : ''}
-      </div>`;
-    }).join('')}
-  `;
-  list.querySelectorAll('button[data-id]').forEach(b => b.addEventListener('click', () => openNote(b.dataset.id)));
+// ---------- Links ----------
+function links() {
+  const notes = state.notes, out = [];
+  if (linkBy === 'meaning') {
+    const vecs = notes.map(n => embedder.noteVec(n.id));
+    const seen = new Set();
+    vecs.forEach((v, i) => {
+      if (!v) return;
+      vecs.map((u, j) => ({ j, s: u && j !== i ? cosine(v, u) : 0 }))
+        .filter(x => x.s > 0.3).sort((a, b) => b.s - a.s).slice(0, 2)
+        .forEach(({ j, s }) => {
+          const key = Math.min(i, j) + '-' + Math.max(i, j);
+          if (!seen.has(key)) { seen.add(key); out.push({ a: i, b: j, weight: Math.min(1, (s - 0.25) / 0.5) }); }
+        });
+    });
+    return out;
+  }
+  notes.forEach((n, i) => {
+    const tags = new Set(n.tags || []);
+    for (let j = i + 1; j < notes.length; j++) {
+      const shared = (notes[j].tags || []).filter(t => tags.has(t)).length;
+      if (shared) out.push({ a: i, b: j, weight: Math.min(1, shared / 3) });
+    }
+  });
+  return out;
+}
+
+// ---------- Places ----------
+function arrange() {
+  const { stage, notes, root } = map;
+  const box = stage.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const sizes = notes.map(b => ({ w: b.offsetWidth, h: b.offsetHeight - 8 }));
+  const words = ['.map-head', '.map-by', '.map-ask'].map(q => root.querySelector(q)).filter(e => e.offsetWidth).map(e => {
+    const r = e.getBoundingClientRect();
+    return { x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height };
+  });
+  // Many notes need more room than the screen has. Then the map is larger, and starts zoomed out.
+  const need = sizes.reduce((a, s) => a + (s.w + 26) * (s.h + 30), 0) * 1.7;
+  const free = box.width * box.height - words.reduce((a, r) => a + r.w * r.h, 0);
+  const fit = Math.max(0.2, Math.min(1, Math.sqrt(free / need)));
+  const keepOut = words.map(r => ({ x: r.x / fit, y: r.y / fit, w: r.w / fit, h: r.h / fit }));
+  const size = { width: box.width / fit, height: box.height / fit, keepOut };
+  map.edges = links();
+  map.places = layout(sizes, map.edges, size);
+  Object.assign(map, { size: { width: box.width, height: box.height }, frame: size, sizes, fit });
+  map.world.style.width = `${size.width}px`;
+  map.world.style.height = `${size.height}px`;
+  look({ k: fit, x: 0, y: 0 });
+  draw();
+}
+
+function draw() {
+  map.notes.forEach((b, i) => { b.style.translate = `${map.places[i].x}px ${map.places[i].y}px`; });
+  map.links.innerHTML = map.edges.map(({ a, b, weight }) => {
+    const p = map.places[a], q = map.places[b];
+    return `<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}" data-a="${a}" data-b="${b}" style="--w:${weight.toFixed(2)}"/>`;
+  }).join('');
+}
+
+function look({ k, x, y }) {
+  const { fit, size, world } = map;
+  k = Math.max(fit, Math.min(Math.max(1.8, fit * 3), k));
+  const w = size.width * k / fit, h = size.height * k / fit;
+  map.view = { k, x: Math.min(0, Math.max(size.width - w, x)), y: Math.min(0, Math.max(size.height - h, y)) };
+  world.style.transform = `translate(${map.view.x}px, ${map.view.y}px) scale(${k})`;
+  map.root.classList.toggle('is-far', k < 0.62);
+}
+
+// ---------- Light ----------
+const current = () => { const rec = latest(); return rec && rec !== cleared ? rec : null; };
+
+function light(moving) {
+  const rec = current();
+  const { root, notes, beams, question, places } = map;
+  const none = rec?.status === 'no-answer';
+  root.dataset.state = !rec ? 'idle' : none ? 'none' : 'found';
+  const best = new Map();
+  if (rec && !none) for (const r of rec.results) {
+    if (r.score > (best.get(r.chunk.noteId) ?? 0.1)) best.set(r.chunk.noteId, r.score);
+  }
+  const found = [];
+  notes.forEach((b, i) => {
+    const score = best.get(state.notes[i]?.id);
+    b.classList.toggle('is-lit', score != null);
+    b.style.setProperty('--s', score != null ? Math.min(1, Math.max(0.12, (score - 0.15) / 0.5)).toFixed(2) : 0);
+    b.lastElementChild.textContent = score != null ? score.toFixed(2) : '';
+    if (score != null) found.push({ i, score });
+  });
+  question.hidden = !found.length;
+  if (!found.length) { beams.innerHTML = ''; return; }
+  const q = placeQuestion(found, map.sizes, places, map.frame);
+  question.style.translate = `${q.x}px ${q.y}px`;
+  root.classList.toggle('is-moving', moving && !calm());
+  beams.innerHTML = found.sort((a, b) => b.score - a.score).map(({ i, score }, rank) =>
+    `<line pathLength="1" x1="${q.x}" y1="${q.y}" x2="${places[i].x}" y2="${places[i].y}" data-to="${i}" style="--s:${Math.min(1, Math.max(0.12, (score - 0.15) / 0.5)).toFixed(2)};--d:${rank * 70}ms"/>`).join('');
+}
+
+// ---------- Words ----------
+const waiting = () => embedder.status === 'loading'
+  ? `Getting the language model, 22 MB, only once. ${embedder.progress}%`
+  : 'Reading your notes…';
+
+function say() {
+  const rec = current();
+  const { say: el } = map;
+  if (!rec) {
+    el.innerHTML = `<div class="map-ideas">${SUGGESTIONS.map(q => `<button type="button" class="chip" data-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join('')}</div>`;
+    el.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => ask(b.dataset.q)));
+    return;
+  }
+  const top = [...new Map(rec.results.map(r => [r.chunk.noteId, r.chunk.noteTitle])).values()];
+  const name = (t) => `<strong>${escapeHtml(t)}</strong>`;
+  const text = rec.status === 'retrieving'
+    ? `<span class="spinner"></span> <span data-waiting>${waiting()}</span>${rec.results.length ? ' Until then, the lights follow shared words.' : ''}`
+    : rec.status === 'no-answer'
+      ? `Your notes don't cover this. The closest one scored ${(rec.results[0]?.score ?? 0).toFixed(2)}, and Lumen needs ${NO_ANSWER_THRESHOLD[rec.mode].toFixed(2)} to answer.`
+      : top.length > 1 ? `Closest is ${name(top[0])}, then ${name(top[1])}.` : `Closest is ${name(top[0] || '')}.`;
+  const more = { streaming: 'Read the answer', done: 'Read the answer', error: 'See what went wrong', cancelled: 'Read the answer' }[rec.status] || 'See the evidence';
+  el.innerHTML = `
+    <div class="map-card">
+      <p class="map-card-q">${escapeHtml(rec.question)}</p>
+      <p>${text}${rec.status === 'retrieving' ? '' : ` <button type="button" class="link" data-more>${more}</button>`}</p>
+      <button type="button" class="icon-btn" data-clear aria-label="Put this question away">✕</button>
+    </div>`;
+  el.querySelector('[data-more]')?.addEventListener('click', () => navigate('#/ask'));
+  el.querySelector('[data-clear]').addEventListener('click', () => { cleared = rec; say(); light(false); });
+}
+
+// ---------- Hands ----------
+function notesListen() {
+  const { notes, root, stage, links: lines } = map;
+  const card = root.querySelector('.hover-card');
+  const near = (i) => {
+    lines.querySelectorAll('line').forEach(l => l.classList.toggle('is-near', i != null && (+l.dataset.a === i || +l.dataset.b === i)));
+  };
+  notes.forEach((b, i) => {
+    const note = state.notes[i];
+    b.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      near(i);
+      card.innerHTML = `<div class="hover-title">${escapeHtml(note.title)}</div><div class="hover-snippet dim">${escapeHtml(snippet(note, 150))}…</div>`;
+      card.hidden = false;
+      const box = stage.getBoundingClientRect(), r = b.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight;
+      const right = r.right + 14 + w < box.right;
+      card.style.left = `${Math.max(12, (right ? r.right + 14 : r.left - 14 - w) - box.left)}px`;
+      card.style.top = `${Math.min(box.height - h - 12, Math.max(12, r.top - box.top - 8))}px`;
+    });
+    b.addEventListener('pointerleave', () => { card.hidden = true; near(null); });
+    b.addEventListener('focus', () => near(i));
+    b.addEventListener('blur', () => near(null));
+    b.addEventListener('click', () => { if (!b.dataset.dragged) openNote(note.id); delete b.dataset.dragged; });
+  });
+}
+
+// Drag a note, drag the map when it is larger than the screen, pinch or scroll to come closer.
+function moveAround() {
+  const { stage, root } = map;
+  const fingers = new Map();
+  let held = null, start = null;
+  const at = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const zoom = (p, by) => {
+    const { k, x, y } = map.view, next = Math.max(map.fit, Math.min(Math.max(1.8, map.fit * 3), k * by));
+    look({ k: next, x: p.x - (p.x - x) * next / k, y: p.y - (p.y - y) * next / k });
+  };
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    zoom(at(e), Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * (e.ctrlKey ? 0.01 : 0.003)));
+  }, { passive: false });
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    fingers.set(e.pointerId, at(e));
+    const b = e.target.closest('.map-note');
+    held = fingers.size === 1 && b ? { b, i: +b.dataset.i } : null;
+    start = { ...at(e), moved: false };
+  });
+  stage.addEventListener('pointermove', (e) => {
+    const was = fingers.get(e.pointerId);
+    if (!was) return;
+    const now = at(e);
+    if (!start.moved && Math.hypot(now.x - start.x, now.y - start.y) < 6) return;
+    if (!start.moved) { start.moved = true; stage.setPointerCapture(e.pointerId); root.querySelector('.hover-card').hidden = true; }
+    if (fingers.size === 2) {
+      const other = [...fingers].find(([id]) => id !== e.pointerId)[1];
+      const mid = { x: (now.x + other.x) / 2, y: (now.y + other.y) / 2 };
+      zoom(mid, Math.hypot(now.x - other.x, now.y - other.y) / (Math.hypot(was.x - other.x, was.y - other.y) || 1));
+    } else if (held) {
+      const p = map.places[held.i], k = map.view.k;
+      p.x += (now.x - was.x) / k; p.y += (now.y - was.y) / k;
+      held.b.dataset.dragged = '1';
+      draw(); light(false);
+    } else look({ ...map.view, x: map.view.x + now.x - was.x, y: map.view.y + now.y - was.y });
+    fingers.set(e.pointerId, now);
+  });
+  const up = (e) => {
+    fingers.delete(e.pointerId);
+    // The click that follows a drag must not open the note, even when it lands elsewhere.
+    if (held?.b.dataset.dragged) { const b = held.b; setTimeout(() => delete b.dataset.dragged, 0); }
+    held = null;
+  };
+  stage.addEventListener('pointerup', up);
+  stage.addEventListener('pointercancel', up);
 }
